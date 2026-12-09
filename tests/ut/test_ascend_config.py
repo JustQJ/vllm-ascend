@@ -946,6 +946,22 @@ class TestAscendConfig(TestBase):
 
     @_clean_up_ascend_config
     @patch("vllm_ascend.platform.NPUPlatform.check_and_update_config")
+    def test_tq_unified_attention_uses_additional_config(self, mock_fix_incompatible_config):
+        for additional_config, expected in (
+            ({}, False),
+            ({"enable_tq_unified_attention": False}, False),
+            ({"enable_tq_unified_attention": True}, True),
+        ):
+            with self.subTest(additional_config=additional_config):
+                vllm_config = VllmConfig(additional_config=additional_config)
+                self.assertIs(init_ascend_config(vllm_config).enable_tq_unified_attention, expected)
+
+        vllm_config = VllmConfig(additional_config={"enable_tq_unified_attention": "auto"})
+        with self.assertRaisesRegex(ValueError, "enable_tq_unified_attention"):
+            init_ascend_config(vllm_config)
+
+    @_clean_up_ascend_config
+    @patch("vllm_ascend.platform.NPUPlatform.check_and_update_config")
     def test_sequence_parallel_and_shared_expert_dp_are_independent(self, mock_check_and_update_config):
         for use_sequence_parallel_moe, enable_shared_expert_dp in (
             (False, False),

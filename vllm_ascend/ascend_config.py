@@ -573,6 +573,7 @@ class AscendConfig:
             "enable_transpose_kv_cache_by_block": true,
             "weight_nz_mode": 1,
             "enable_shared_expert_dp": false,
+            "enable_tq_unified_attention": false,
             "enable_sparse_sfa_c8": false,
             "enable_sparse_li_c8": false,
             "enable_sparse_li_c4": false,
@@ -702,6 +703,7 @@ class AscendConfig:
     kv_pool_range_debug: bool = False
     enable_mc2_hierarchy_comm: bool = False  # deprecated, will be replaced by mc2_comm_alg = "hierarchy"
     sfa_dcp_force_tmajor_restore: bool = False
+    enable_tq_unified_attention: bool = False
     enable_force_eplb: bool = False
     enable_pcp_o_proj_weight_sharding: bool = True
     enable_pcp_embedding_lmhead_weight_sharding: bool = True

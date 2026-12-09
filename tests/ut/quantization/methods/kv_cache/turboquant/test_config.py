@@ -4,6 +4,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from vllm_ascend.device.hardware import AscendDeviceType
+from vllm_ascend.device.hardware_profile import get_hardware_profile
 from vllm_ascend.quantization.methods.kv_cache.turboquant import config
 
 
@@ -139,3 +141,34 @@ def test_sfa_model_allows_context_parallelism(runtime):
     _as_sfa_model(runtime).parallel_config.decode_context_parallel_size = 2
 
     config.validate_turboquant(runtime)
+
+
+@pytest.mark.parametrize("device_type", [AscendDeviceType.A2, AscendDeviceType.A3])
+def test_unified_sfa_config_is_accepted(runtime, monkeypatch, device_type):
+    _as_sfa_model(runtime).additional_config["enable_tq_unified_attention"] = True
+    monkeypatch.setattr(config, "get_current_hardware_profile", lambda: get_hardware_profile(device_type))
+    config.validate_turboquant(runtime)
+
+
+@pytest.mark.parametrize("parallel_size", ["prefill_context_parallel_size", "decode_context_parallel_size"])
+def test_unified_sfa_rejects_context_parallelism(runtime, parallel_size):
+    _as_sfa_model(runtime).additional_config["enable_tq_unified_attention"] = True
+    setattr(runtime.parallel_config, parallel_size, 2)
+    with pytest.raises(ValueError, match="requires PCP and DCP sizes of 1"):
+        config.validate_turboquant(runtime)
+
+
+def test_unified_sfa_rejects_a5(runtime, monkeypatch):
+    _as_sfa_model(runtime).additional_config["enable_tq_unified_attention"] = True
+    monkeypatch.setattr(config, "get_current_hardware_profile", lambda: get_hardware_profile(AscendDeviceType.A5))
+    with pytest.raises(ValueError, match="A2/A3"):
+        config.validate_turboquant(runtime)
+
+
+def test_unified_attention_requires_sfa_turboquant(runtime):
+    runtime.additional_config["enable_tq_unified_attention"] = True
+    with pytest.raises(ValueError, match="requires a model using SFA"):
+        config.validate_turboquant(runtime)
+    runtime.cache_config.cache_dtype = "auto"
+    with pytest.raises(ValueError, match="requires --kv-cache-dtype"):
+        config.validate_turboquant(runtime)

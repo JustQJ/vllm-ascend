@@ -99,10 +99,24 @@ def validate_turboquant(vllm_config) -> None:
     The two cache layouts are gated by the model family: DeepSeek V4 drives the
     compressed-cache path, other sparse models drive the packed SFA main cache.
     """
+    additional_config = getattr(vllm_config, "additional_config", None) or {}
+    require_unified = validate_additional_config_bool(
+        additional_config.get("enable_tq_unified_attention", False),
+        "additional_config.enable_tq_unified_attention",
+    )
     if not is_turboquant(vllm_config):
+        if require_unified:
+            raise ValueError(f"enable_tq_unified_attention requires --kv-cache-dtype {TURBOQUANT_CACHE_DTYPE}")
         return
     _validate_turboquant_common(vllm_config)
-    if model_uses_sfa_sparse(vllm_config.model_config):
+    uses_sfa = model_uses_sfa_sparse(vllm_config.model_config)
+    if require_unified:
+        if not uses_sfa:
+            raise ValueError("enable_tq_unified_attention requires a model using SFA attention")
+        parallel = vllm_config.parallel_config
+        if parallel.prefill_context_parallel_size != 1 or parallel.decode_context_parallel_size != 1:
+            raise ValueError("enable_tq_unified_attention requires PCP and DCP sizes of 1")
+    if uses_sfa:
         _validate_turboquant_sfa(vllm_config)
     else:
         _validate_turboquant_dsa(vllm_config)

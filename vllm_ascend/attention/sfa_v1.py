@@ -33,6 +33,8 @@ from vllm_ascend.attention.context_parallel.common_cp import (
 )
 from vllm_ascend.attention.indexer import AscendSFAIndexerCache
 from vllm_ascend.attention.sparse_flash_mla import sparse_flash_mla, sparse_flash_mla_metadata
+from vllm_ascend.attention.tq_unified import supports_unified_attention
+from vllm_ascend.attention.tq_unified_cache import unified_with_index_cache
 from vllm_ascend.attention.utils import (
     MLAPO_MAX_SUPPORTED_TOKENS,
     SFA_QSFA_TILE_SIZE,
@@ -907,6 +909,7 @@ class AscendSFAImpl(MLAAttentionImpl):
         self.store_kv_cache_on_host = ascend_config.sparse_kv_offload_config.enabled
         self.kv_cache_dtype = self.vllm_config.cache_config.cache_dtype
         self.enable_sparse_sfa_turboquant = ascend_config.enable_sparse_sfa_turboquant
+        self.enable_tq_unified_attention = ascend_config.enable_tq_unified_attention
         self.enable_sparse_sfa_c8 = ascend_config.enable_sparse_sfa_c8
         if self.enable_sparse_sfa_c8:
             self.c8_cache_dtype = kv_cache_dtype_str_to_dtype(
@@ -1813,15 +1816,48 @@ class AscendSFAImpl(MLAAttentionImpl):
         block_table=None,
     ):
         if self.enable_sparse_sfa_turboquant:
-            attn_out, _, _ = self._turboquant_sfa(
-                self._tq_rotate_query(ql_nope, q_pe),
-                kv_cache[0],
-                topk_indices,
-                attn_metadata.block_table if block_table is None else block_table,
-                actual_seq_lengths_query,
-                actual_seq_lengths_key,
-                sparse_mode=3,
-            )
+            query = self._tq_rotate_query(ql_nope, q_pe)
+            selected_table = attn_metadata.block_table if block_table is None else block_table
+            if self.enable_tq_unified_attention:
+                if not supports_unified_attention(
+                    query,
+                    kv_cache[0],
+                    topk_indices,
+                    selected_table,
+                    actual_seq_lengths_query,
+                    actual_seq_lengths_key,
+                ):
+                    raise ValueError(
+                        "enable_tq_unified_attention requires inputs supported by unified TQ4 "
+                        f"(query shape {tuple(query.shape)}, KV shape {tuple(kv_cache[0].shape)}, "
+                        f"top-k shape {tuple(topk_indices.shape)}). Check shapes, dtypes, and contiguity."
+                    )
+                logger.info_once(
+                    "TQ unified dynamic attention selected: query_capacity=%d requests=%d heads=%d",
+                    query.shape[0],
+                    selected_table.shape[0],
+                    query.shape[1],
+                )
+                attn_out = unified_with_index_cache(
+                    self,
+                    query,
+                    kv_cache[0],
+                    topk_indices,
+                    selected_table,
+                    actual_seq_lengths_query,
+                    actual_seq_lengths_key,
+                    self.scale,
+                )
+            else:
+                attn_out, _, _ = self._turboquant_sfa(
+                    query,
+                    kv_cache[0],
+                    topk_indices,
+                    selected_table,
+                    actual_seq_lengths_query,
+                    actual_seq_lengths_key,
+                    sparse_mode=3,
+                )
             assert self.turboquant is not None
             return self.turboquant.inverse(attn_out)
         if self.qk_rope_head_dim == 0 and not self.enable_sparse_sfa_c8:
